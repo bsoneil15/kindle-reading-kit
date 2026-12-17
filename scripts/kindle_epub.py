@@ -8,7 +8,7 @@ Import from a build script (do not depend on the current directory):
   from kindle_epub import *
 Call set_sources({key: (label, url)}) once if content uses [[key]] citation markers.
 """
-import re, html, uuid, zipfile, datetime, sys, os
+import re, html, uuid, zipfile, datetime, sys, os, hashlib, warnings
 from bs4 import BeautifulSoup, NavigableString
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from kindle_tables import TABLE_CSS
@@ -18,7 +18,7 @@ DEFAULT_AUTHOR = "kindle-reading-kit"
 
 CSS = """
 body { margin: 0; padding: 0; }
-a { color: #000; text-decoration: underline; }
+a { text-decoration: underline; }
 p { margin: 0 0 0.55em 0; text-indent: 0; line-height: 1.4; }
 .label { font-size: 0.78em; font-weight: bold; letter-spacing: 0.1em; text-transform: uppercase; margin: 0 0 0.15em 0; }
 h1, h2, h3 { text-align: left; }
@@ -71,9 +71,14 @@ def set_sources(d):
 
 class Notes:
     """Per-chapter source notes: each source gets one number per chapter; repeats reuse it."""
-    def __init__(self, cid): self.cid = cid; self.order = []; self.idx = {}; self.refs = {}
+    def __init__(self, cid):
+        if cid in _NOTES_CIDS:
+            raise ValueError("duplicate Notes chapter id %r across spine documents" % cid)
+        _NOTES_CIDS.add(cid)
+        self.cid = cid; self.order = []; self.idx = {}; self.refs = {}
     def ref(self, key):
-        if key not in SRC: raise SystemExit("missing source " + key)
+        if key not in SRC:
+            raise ValueError("missing source %r (call set_sources first)" % key)
         if key not in self.idx:
             self.order.append(key); self.idx[key] = len(self.order)
         n = self.idx[key]; occ = self.refs.get(key, 0) + 1; self.refs[key] = occ
@@ -97,13 +102,39 @@ class Notes:
                   % (self.cid, n, self.cid, n, n, html.escape(lab), html.escape(url), html.escape(url)))
         return h + "</section>"
 
-def slug(t): return re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-")[:40]
+def slug(t, used=None):
+    """ASCII id fragment; disambiguate 40-char collisions and duplicate slugs in one document."""
+    base = re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-") or "x"
+    if len(base) > 40:
+        digest = hashlib.sha1(base.encode("utf-8")).hexdigest()[:8]
+        base = "%s-%s" % (base[:31].rstrip("-"), digest)
+    if used is not None:
+        cand = base
+        n = 2
+        while cand in used:
+            cand = "%s-%d" % (base[:36], n)
+            n += 1
+        used.add(cand)
+        return cand
+    return base
 
-def tables_to_records(soup):
+
+class UnknownFigure(ValueError):
+    """A div.fig or figure had no figmap entry."""
+
+def tables_to_records(soup, on_span=True):
     """Turn print tables into stacked records. Tables from kindle_tables.text_table_html
     (class "kt") already meet the e-ink caps and are kept as tables."""
     for t in soup.find_all("table"):
         if "kt" in (t.get("class") or []): continue
+        spans = t.find_all(["td", "th"], attrs={"rowspan": True}) + t.find_all(["td", "th"], attrs={"colspan": True})
+        for cell in spans:
+            if int(cell.get("rowspan", "1") or "1") > 1 or int(cell.get("colspan", "1") or "1") > 1:
+                msg = "print table uses rowspan/colspan; flatten it before generic() or keep a kt table"
+                if on_span == "raise":
+                    raise ValueError(msg)
+                warnings.warn(msg)
+                break
         rows = t.find_all("tr")
         if not rows: t.decompose(); continue
         head = [c.get_text(" ", strip=True) for c in rows[0].find_all("th")]
@@ -127,18 +158,35 @@ def tables_to_records(soup):
 
 CAPTION_FIXES = []  # (old, new) pairs: rewrite print captions that mention color, e.g. ("Teal bars are X.", "X names are in bold with black bars.")
 
-def generic(html_in, notes, figmap=None):
+def _fig_blocks(soup):
+    blocks = list(soup.find_all("div", class_="fig"))
+    for fig in soup.find_all("figure"):
+        if fig not in blocks:
+            blocks.append(fig)
+    return blocks
+
+
+def generic(html_in, notes, figmap=None, strict_figures=False):
     """Transform print HTML into Kindle HTML. figmap: img src -> replacement HTML (or None to drop)."""
     s = notes.sub(html_in)
     soup = BeautifulSoup(s, "html.parser")
     for el in soup.find_all(style=True): del el["style"]
-    for f in soup.find_all("div", class_="fig"):
-        img = f.find("img"); src = img["src"] if img else ""
-        cap = f.find("p", class_="cap")
-        rep = (figmap or {}).get(src, "DROP")
-        if rep == "DROP": f.decompose(); continue
+    mapping = figmap or {}
+    for f in _fig_blocks(soup):
+        img = f.find("img"); src = img.get("src", "") if img else ""
+        cap = f.find("p", class_="cap") or f.find("figcaption")
+        rep = mapping.get(src, "DROP")
+        if rep == "DROP":
+            if src and src not in mapping:
+                msg = "unregistered figure %r; add it to figmap or set strict_figures=False to drop" % src
+                if strict_figures:
+                    raise UnknownFigure(msg)
+                warnings.warn(msg)
+            f.decompose(); continue
         new = BeautifulSoup(rep, "html.parser")
         if cap:
+            if cap.name == "figcaption":
+                cap.name = "p"
             cap["class"] = "cap"
             capt = cap.decode_contents()
             for a, b in CAPTION_FIXES: capt = capt.replace(a, b)
@@ -155,7 +203,7 @@ def generic(html_in, notes, figmap=None):
         hdr = c.find("div", class_="card-h")
         if hdr:
             n = hdr.find(class_="card-n"); t = hdr.find(class_="card-t")
-            h3 = BeautifulSoup('<h3 id="%s">%s</h3>%s' % ("c-" + slug(n.get_text()), n.decode_contents(),
+            h3 = BeautifulSoup('<h3 id="%s">%s</h3>%s' % (html.escape("c-" + slug(n.get_text())), n.decode_contents(),
                  ('<p class="role">%s</p>' % t.decode_contents()) if t else ""), "html.parser")
             hdr.replace_with(h3)
         c.name = "section"; c["class"] = "card"
@@ -167,12 +215,29 @@ def generic(html_in, notes, figmap=None):
     return soup
 
 def add_h2_ids(soup):
+    used = set()
     items = []
     for h in soup.find_all("h2"):
-        i = h.get("id") or "h-" + slug(h.get_text()); h["id"] = i; items.append((i, h.get_text(" ", strip=True)))
+        if h.get("id"):
+            i = h["id"]
+            if i in used:
+                i = slug(h.get_text(), used=used)
+            else:
+                used.add(i)
+        else:
+            i = slug(h.get_text(), used=used)
+        h["id"] = i
+        items.append((i, h.get_text(" ", strip=True)))
     return items
 
-def page(title, body, kind=None):
+def _css_href(doc_path):
+    """Relative path from doc_path to the shared style.css at the OPF root."""
+    import posixpath
+    depth = len([p for p in posixpath.dirname(doc_path).split("/") if p])
+    return "../" * depth + "style.css" if depth else "style.css"
+
+
+def page(title, body, kind=None, lang="en", css_href="style.css"):
     """XHTML document. kind: "chapter" wraps the body in <section epub:type="chapter">,
     "section" in a plain <section>, "cover" in <section epub:type="cover">, "toc" in
     <section epub:type="toc">. None leaves the body as is."""
@@ -183,10 +248,11 @@ def page(title, body, kind=None):
     if kind is not None:
         if kind not in wrap: raise ValueError("unknown page kind %r" % kind)
         body = wrap[kind] + body + "</section>"
+    lang = html.escape(str(lang), quote=True)
     return ('<?xml version="1.0" encoding="utf-8"?>\n<!DOCTYPE html>\n<html xmlns="http://www.w3.org/1999/xhtml" '
-            'xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en"><head><meta charset="utf-8"/>'
-            '<title>%s</title><link rel="stylesheet" type="text/css" href="style.css"/></head><body>%s</body></html>'
-            % (html.escape(title), body))
+            'xmlns:epub="http://www.idpf.org/2007/ops" lang="%s" xml:lang="%s"><head><meta charset="utf-8"/>'
+            '<title>%s</title><link rel="stylesheet" type="text/css" href="%s"/></head><body>%s</body></html>'
+            % (lang, lang, html.escape(title), html.escape(css_href, quote=True), body))
 
 def to_xhtml(soup_or_str):
     s = soup_or_str.decode(formatter="minimal") if hasattr(soup_or_str, "decode") else soup_or_str
@@ -195,12 +261,70 @@ def to_xhtml(soup_or_str):
     s = s.replace("&nbsp;", "&#160;")
     return s
 
+def _require_meta(meta):
+    if not isinstance(meta, dict):
+        raise ValueError("meta must be a dict")
+    for key in ("title", "date", "desc"):
+        if key not in meta or not str(meta[key]).strip():
+            raise ValueError("meta[%r] is required" % key)
+
+
 def book_id(meta):
     """Stable per edition: title + author + date (or meta["identifier"] when given).
     Two books with the same title but a different author or date get different ids."""
-    if meta.get("identifier"): return meta["identifier"]
+    if not isinstance(meta, dict):
+        raise ValueError("meta must be a dict")
+    if meta.get("identifier"):
+        return meta["identifier"]
+    _require_meta(meta)
     key = "|".join([meta["title"], meta.get("author") or DEFAULT_AUTHOR, meta.get("date", "")])
     return "urn:uuid:" + str(uuid.uuid5(uuid.NAMESPACE_URL, "kindle-reading-kit:" + key))
+
+
+def _modified_iso(meta):
+    if meta.get("modified"):
+        return str(meta["modified"])
+    date = meta.get("date")
+    if date:
+        return "%sT00:00:00Z" % date
+    epoch = os.environ.get("SOURCE_DATE_EPOCH")
+    if epoch:
+        ts = datetime.datetime.fromtimestamp(int(epoch), tz=datetime.timezone.utc)
+        return ts.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return "2000-01-01T00:00:00Z"
+
+
+def _zip_date(meta):
+    y, m, d = [int(x) for x in _modified_iso(meta)[:10].split("-")]
+    return (y, m, d, 0, 0, 0)
+
+
+def _image_media(path):
+    with open(path, "rb") as fh:
+        head = fh.read(16)
+    if head[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if head[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    raise ValueError("unknown image type for %s (expected PNG or JPEG)" % path)
+
+
+def _zip_write(z, name, data, compress_type=zipfile.ZIP_DEFLATED, date_time=None):
+    info = zipfile.ZipInfo(name)
+    info.compress_type = compress_type
+    if date_time:
+        info.date_time = date_time
+    z.writestr(info, data)
+
+
+_NOTES_CIDS = set()
+
+
+def notes_reset():
+    """Clear the per-build Notes chapter id registry (call at the start of each EPUB)."""
+    _NOTES_CIDS.clear()
 
 def write_epub(path, meta, docs, images, cover_img, nav=None):
     """meta: title, date (YYYY-MM-DD), desc, optional author (default DEFAULT_AUTHOR), lang,
@@ -209,66 +333,89 @@ def write_epub(path, meta, docs, images, cover_img, nav=None):
     images: (local_path, "img/name.png"). nav: omit to build the contents from the h1/h2
     headings (epub_nav.build_nav), or pass (title, href, [children]) at most 2 levels deep."""
     from lxml import etree
+    notes_reset()
+    _require_meta(meta)
     for fn, t, x in docs:
         try: etree.fromstring(x.encode("utf-8"))
-        except Exception as e: raise SystemExit("XHTML error in %s: %s" % (fn, e))
+        except Exception as e: raise ValueError("XHTML error in %s: %s" % (fn, e))
     if nav is None: nav = build_nav(docs)
     depth = nav_depth(nav)
     if depth > MAX_DEPTH: raise ValueError("contents are %d levels deep; Kindle supports %d" % (depth, MAX_DEPTH))
     uid = book_id(meta)
-    mod = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    mod = _modified_iso(meta)
+    lang = html.escape(str(meta.get("lang", "en")), quote=True)
+    zdt = _zip_date(meta)
+
     def navol(items):
         h = "<ol>"
         for t, href, ch in items:
-            h += '<li><a href="%s">%s</a>%s</li>' % (href, html.escape(t), navol(ch) if ch else "")
+            h += '<li><a href="%s">%s</a>%s</li>' % (
+                html.escape(href, quote=True), html.escape(t), navol(ch) if ch else "")
         return h + "</ol>"
     first_body = docs[1][0]
     has_toc_page = any(d[0] == "contents.xhtml" for d in docs)
-    # Without a visible contents page, leave the toc landmark and guide item out rather than
-    # pointing them at body text. The Go To menu still lists every chapter from the toc nav.
     toc_lm = '<li><a epub:type="toc" href="contents.xhtml">Contents</a></li>' if has_toc_page else ""
     toc_guide = '<reference type="toc" title="Contents" href="contents.xhtml"/>' if has_toc_page else ""
     navx = page("Contents", '<nav epub:type="toc" id="toc"><h1>Contents</h1>%s</nav>'
                 '<nav epub:type="landmarks" hidden="hidden"><ol><li><a epub:type="cover" href="cover.xhtml">Cover</a></li>'
-                '%s<li><a epub:type="bodymatter" href="%s">Start</a></li></ol></nav>' % (navol(nav), toc_lm, first_body))
+                '%s<li><a epub:type="bodymatter" href="%s">Start</a></li></ol></nav>' % (
+                    navol(nav), toc_lm, html.escape(first_body, quote=True)),
+                lang=meta.get("lang", "en"))
     cnt = [0]
     def ncxp(items):
         h = ""
         for t, href, ch in items:
             cnt[0] += 1
-            h += '<navPoint id="np%d" playOrder="%d"><navLabel><text>%s</text></navLabel><content src="%s"/>%s</navPoint>' % (cnt[0], cnt[0], html.escape(t), href, ncxp(ch) if ch else "")
+            h += ('<navPoint id="np%d" playOrder="%d"><navLabel><text>%s</text></navLabel>'
+                  '<content src="%s"/>%s</navPoint>' % (
+                      cnt[0], cnt[0], html.escape(t), html.escape(href, quote=True), ncxp(ch) if ch else ""))
         return h
     ncx = ('<?xml version="1.0" encoding="utf-8"?><ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">'
            '<head><meta name="dtb:uid" content="%s"/><meta name="dtb:depth" content="%d"/></head><docTitle><text>%s</text></docTitle>'
-           '<navMap>%s</navMap></ncx>' % (uid, depth, html.escape(meta["title"]), ncxp(nav)))
+           '<navMap>%s</navMap></ncx>' % (html.escape(uid, quote=True), depth, html.escape(meta["title"]), ncxp(nav)))
     man = ['<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>',
            '<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>',
            '<item id="css" href="style.css" media-type="text/css"/>',
            '<item id="cover-img" href="img/cover.jpg" media-type="image/jpeg" properties="cover-image"/>']
     spine = []
     for i, (fn, t, x) in enumerate(docs):
-        man.append('<item id="d%d" href="%s" media-type="application/xhtml+xml"/>' % (i, fn))
+        man.append('<item id="d%d" href="%s" media-type="application/xhtml+xml"/>' % (i, html.escape(fn, quote=True)))
         spine.append('<itemref idref="d%d"%s/>' % (i, ' linear="yes"'))
-    for i, (src, arc) in enumerate(images):
-        man.append('<item id="im%d" href="%s" media-type="image/png"/>' % (i, arc))
-    opf = ('<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" xml:lang="en">'
+    unique_images = []
+    seen_arc = set()
+    for src, arc in images:
+        if arc in seen_arc:
+            continue
+        seen_arc.add(arc)
+        unique_images.append((src, arc))
+    for im_index, (src, arc) in enumerate(unique_images):
+        man.append('<item id="im%d" href="%s" media-type="%s"/>' % (
+            im_index, html.escape(arc, quote=True), _image_media(src)))
+    opf = ('<?xml version="1.0" encoding="utf-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" xml:lang="%s">'
            '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="uid">%s</dc:identifier><dc:title>%s</dc:title>'
            '<dc:creator>%s</dc:creator><dc:language>%s</dc:language><dc:date>%s</dc:date><dc:description>%s</dc:description>'
            '<meta property="dcterms:modified">%s</meta><meta name="cover" content="cover-img"/></metadata>'
            '<manifest>%s</manifest><spine toc="ncx">%s</spine>'
            '<guide><reference type="cover" title="Cover" href="cover.xhtml"/>TOCGUIDE'
            '<reference type="text" title="Start" href="%s"/></guide></package>'
-           % (uid, html.escape(meta["title"]), html.escape(meta.get("author") or DEFAULT_AUTHOR), meta.get("lang", "en"), meta["date"], html.escape(meta["desc"]), mod, "".join(man), "".join(spine), first_body)).replace("TOCGUIDE", toc_guide)
+           % (lang, html.escape(uid, quote=True), html.escape(meta["title"]), html.escape(meta.get("author") or DEFAULT_AUTHOR),
+              lang, html.escape(meta["date"]), html.escape(meta["desc"]), html.escape(mod),
+              "".join(man), "".join(spine), html.escape(first_body, quote=True))).replace("TOCGUIDE", toc_guide)
     with zipfile.ZipFile(path, "w") as z:
-        z.writestr(zipfile.ZipInfo("mimetype"), "application/epub+zip", compress_type=zipfile.ZIP_STORED)
-        z.writestr("META-INF/container.xml", '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>', compress_type=zipfile.ZIP_DEFLATED)
-        z.writestr("OEBPS/content.opf", opf, compress_type=zipfile.ZIP_DEFLATED)
-        z.writestr("OEBPS/nav.xhtml", navx, compress_type=zipfile.ZIP_DEFLATED)
-        z.writestr("OEBPS/toc.ncx", ncx, compress_type=zipfile.ZIP_DEFLATED)
-        z.writestr("OEBPS/style.css", CSS, compress_type=zipfile.ZIP_DEFLATED)
-        z.write(cover_img, "OEBPS/img/cover.jpg", compress_type=zipfile.ZIP_STORED)
-        for src, arc in images: z.write(src, "OEBPS/" + arc, compress_type=zipfile.ZIP_DEFLATED)
-        for fn, t, x in docs: z.writestr("OEBPS/" + fn, x, compress_type=zipfile.ZIP_DEFLATED)
+        _zip_write(z, "mimetype", b"application/epub+zip", compress_type=zipfile.ZIP_STORED, date_time=zdt)
+        container = ('<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+                     '<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>')
+        _zip_write(z, "META-INF/container.xml", container.encode("utf-8"), date_time=zdt)
+        _zip_write(z, "OEBPS/content.opf", opf.encode("utf-8"), date_time=zdt)
+        _zip_write(z, "OEBPS/nav.xhtml", navx.encode("utf-8"), date_time=zdt)
+        _zip_write(z, "OEBPS/toc.ncx", ncx.encode("utf-8"), date_time=zdt)
+        _zip_write(z, "OEBPS/style.css", CSS.encode("utf-8"), date_time=zdt)
+        cover_data = open(cover_img, "rb").read()
+        _zip_write(z, "OEBPS/img/cover.jpg", cover_data, compress_type=zipfile.ZIP_STORED, date_time=zdt)
+        for src, arc in unique_images:
+            _zip_write(z, "OEBPS/" + arc, open(src, "rb").read(), date_time=zdt)
+        for fn, t, x in docs:
+            _zip_write(z, "OEBPS/" + fn, x.encode("utf-8"), date_time=zdt)
 
 def cover_doc(title):
     return page(title, '<div class="cover"><img src="img/cover.jpg" alt="%s"/></div>' % html.escape(title))
@@ -284,22 +431,68 @@ def _font(weight, size):
     import matplotlib
     return ImageFont.truetype(os.path.join(matplotlib.get_data_path(), "fonts", "ttf", dejavu), size)
 
+def _cover_wrap(d, text, font, max_w):
+    words = str(text).split()
+    lines, line = [], ""
+    for word in words:
+        trial = (line + " " + word).strip()
+        if line and d.textlength(trial, font=font) > max_w:
+            lines.append(line); line = word
+        else:
+            line = trial
+    if line:
+        lines.append(line)
+    return lines
+
+
+def _cover_fit_lines(d, lines, font_factory, max_w, start_size, min_size, line_gap):
+    size = start_size
+    while size >= min_size:
+        font = font_factory(size)
+        wrapped = []
+        for ln in lines:
+            wrapped.extend(_cover_wrap(d, ln, font, max_w))
+        if all(d.textlength(w, font=font) <= max_w for w in wrapped):
+            return font, wrapped, line_gap
+        size -= 4
+    font = font_factory(min_size)
+    wrapped = []
+    for ln in lines:
+        wrapped.extend(_cover_wrap(d, ln, font, max_w))
+    if any(d.textlength(w, font=font) > max_w for w in wrapped):
+        raise ValueError("cover title still overflows at %d pt; shorten the title or subtitle" % min_size)
+    return font, wrapped, int(line_gap * min_size / start_size)
+
+
 def make_cover(path, kicker, title_lines, sub, foot, band="#000000", rule="#555555"):
-    """1600x2560 JPEG. title_lines: 2-3 short lines (about 14 chars each at this size)."""
-    from PIL import Image, ImageDraw, ImageFont
+    """1600x2560 JPEG. title_lines: 2-3 short lines; long text wraps or shrinks instead of clipping."""
+    from PIL import Image, ImageDraw
     W, H = 1600, 2560
+    margin, max_w = 120, W - 240
     im = Image.new("RGB", (W, H), "white"); d = ImageDraw.Draw(im)
-    fb, fk, fs, ff = _font("Black", 150), _font("Bold", 52), _font("Regular", 64), _font("Bold", 54)
     d.rectangle([0, 0, W, 900], fill=band)
-    d.text((120, 260), kicker, font=fk, fill="white")
+    kfont = _font("Bold", 52)
+    if d.textlength(kicker, font=kfont) > max_w:
+        kicker_lines = _cover_wrap(d, kicker, kfont, max_w)
+        yk = 220
+        for kl in kicker_lines:
+            d.text((margin, yk), kl, font=kfont, fill="white"); yk += 62
+    else:
+        d.text((margin, 260), kicker, font=kfont, fill="white")
+    tbold, title_wrapped, tg = _cover_fit_lines(
+        d, list(title_lines), lambda s: _font("Black", s), max_w, 150, 72, 180)
     y = 1020
-    for ln in title_lines:
-        d.text((120, y), ln, font=fb, fill="#111111"); y += 180
-    y += 50; d.rectangle([120, y, 300, y + 14], fill=rule); y += 70
-    import textwrap
-    for ln in textwrap.wrap(sub, 38):
-        d.text((120, y), ln, font=fs, fill="#222222"); y += 88
-    d.text((120, H - 240), foot, font=ff, fill=band)
+    for ln in title_wrapped:
+        d.text((margin, y), ln, font=tbold, fill="#111111"); y += tg
+    y += 50; d.rectangle([margin, y, margin + 180, y + 14], fill=rule); y += 70
+    subfont, sub_lines, sg = _cover_fit_lines(d, [sub], lambda s: _font("Regular", s), max_w, 64, 40, 88)
+    for ln in sub_lines:
+        d.text((margin, y), ln, font=subfont, fill="#222222"); y += sg
+    ffont = _font("Bold", 54)
+    foot_lines = _cover_wrap(d, foot, ffont, max_w) if d.textlength(foot, font=ffont) > max_w else [foot]
+    yf = H - 240 - (len(foot_lines) - 1) * 60
+    for fl in foot_lines:
+        d.text((margin, yf), fl, font=ffont, fill=band); yf += 60
     im.save(path, "JPEG", quality=90)
 
 
@@ -312,14 +505,18 @@ def chapter_head(label, title, short=None, sections=None, short_title="The short
     if short:
         h += '<div class="short"><p class="short-t">%s</p><ul>%s</ul></div>' % (html.escape(short_title), "".join("<li>%s</li>" % html.escape(x) for x in short))
     if sections and len(sections) >= 2:
-        h += '<div class="inthis"><p><b>In this chapter</b></p>%s</div>' % "".join('<p><a href="%s">%s</a></p>' % (a if (".xhtml" in a or a.startswith("#")) else "#" + a, html.escape(t)) for a, t in sections)
+        h += '<div class="inthis"><p><b>In this chapter</b></p>%s</div>' % "".join(
+            '<p><a href="%s">%s</a></p>' % (
+                html.escape(a if (".xhtml" in a or a.startswith("#")) else "#" + a, quote=True),
+                html.escape(t)) for a, t in sections)
     return h
 
 def next_link(href, title): return '<p class="next"><a href="%s">Next: %s</a></p>' % (href, html.escape(title))
 
 def section_head(label, hid=None):
     """Short visible h2 for a section file (for example a chart page). It is the menu label."""
-    return '<h2 class="sec-h"%s>%s</h2>' % (' id="%s"' % hid if hid else "", html.escape(label))
+    return '<h2 class="sec-h"%s>%s</h2>' % (
+        (' id="%s"' % html.escape(hid, quote=True)) if hid else "", html.escape(label))
 
 def contents_html(nav, label="Contents", title=None):
     """Visible contents page body from a nav tree: chapters in bold, sections indented.

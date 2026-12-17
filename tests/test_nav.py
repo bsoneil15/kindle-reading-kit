@@ -107,10 +107,11 @@ def test_lint_catches(tmp):
 
 
 def test_meta_and_cover(tmp):
-    a = ep.book_id(dict(title="Same", date="2026-11-12"))
-    b = ep.book_id(dict(title="Same", date="2026-11-12", author="Brendan"))
-    c = ep.book_id(dict(title="Same", date="2026-11-13"))
-    assert len({a, b, c}) == 3 and a == ep.book_id(dict(title="Same", date="2026-11-12"))
+    base = dict(title="Same", date="2026-11-12", desc="d")
+    a = ep.book_id(base)
+    b = ep.book_id(dict(base, author="Brendan"))
+    c = ep.book_id(dict(title="Same", date="2026-11-13", desc="d"))
+    assert len({a, b, c}) == 3 and a == ep.book_id(base)
     assert ep.book_id(dict(title="Same", identifier="urn:isbn:1")) == "urn:isbn:1"
     with warnings.catch_warnings():
         warnings.simplefilter("error", DeprecationWarning)

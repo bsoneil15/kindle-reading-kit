@@ -11,6 +11,7 @@ from render_charts import build, DATA, SOURCE
 
 def main(out):
     out=Path(out).resolve();out.mkdir(parents=True,exist_ok=True)
+    ep.notes_reset()
     charts=build(out/'charts')
     title='E-ink Chart Default: Editorial Soft'
     meta=dict(title=title,date='2026-11-06',
@@ -113,5 +114,10 @@ def main(out):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--out',type=Path,default=ROOT/'output/sample')
-    main(parser.parse_args().out)
+    parser.add_argument('--out',type=Path,default=ROOT/'output/sample',
+                        help='output directory for charts, cover, and EPUB')
+    args=parser.parse_args()
+    try:
+        main(args.out)
+    except ValueError as exc:
+        parser.error(str(exc))

@@ -130,9 +130,22 @@ def _quantize(im):
     lut = [min(TONES, key=lambda t: abs(t - v)) for v in range(256)]
     return im.convert("L").point(lut)
 
+def _rgba_from_gray(im):
+    """Snap grayscale to TONES, then RGBA with white (255) transparent for Kindle Dark Mode."""
+    gray = _quantize(im.convert("L"))
+    out = Image.new("RGBA", gray.size)
+    px = []
+    for v in gray.getdata():
+        if v >= 254:
+            px.append((255, 255, 255, 0))
+        else:
+            px.append((v, v, v, 255))
+    out.putdata(px)
+    return out
+
 def finish(fig, name, tight=False):
-    """Save fig to OUT/name as an e-ink-safe PNG: mode L, exactly WIDTH_PX wide, portrait/square,
-    snapped to TONES, optimized. Works for any figure (old callers included)."""
+    """Save fig to OUT/name as an e-ink-safe PNG: mode RGBA, exactly WIDTH_PX wide, portrait/square,
+    gray snapped to TONES with a transparent background, optimized. Works for any figure."""
     os.makedirs(OUT or ".", exist_ok=True); path = os.path.join(OUT, name)
     kw = dict(bbox_inches="tight", pad_inches=0.08) if tight else {}
     fig.savefig(path, facecolor="white", dpi=DPI, **kw); plt.close(fig)
@@ -141,24 +154,29 @@ def finish(fig, name, tight=False):
         im = im.resize((WIDTH_PX, round(im.height * WIDTH_PX / im.width)), Image.LANCZOS)
     if im.height < im.width * MIN_ASPECT:  # never ship landscape: pad white below
         pad = Image.new("L", (im.width, round(im.width * MIN_ASPECT)), 255); pad.paste(im, (0, (pad.height - im.height) // 2)); im = pad
-    _quantize(im).save(path, optimize=True)
+    _rgba_from_gray(im).save(path, optimize=True)
     return path
 
 def check_png(path):
     """Return a list of e-ink rule violations for a PNG (empty list = OK)."""
     im = Image.open(path); p = []
-    if im.mode != "L": p.append("mode %s, want L" % im.mode)
+    if im.mode not in ("RGBA", "LA"):
+        p.append("mode %s, want RGBA" % im.mode)
     if im.width != WIDTH_PX: p.append("width %d, want %d" % (im.width, WIDTH_PX))
     if im.height < im.width * MIN_ASPECT - 1: p.append("landscape %dx%d" % im.size)
     if im.height > im.width * MAX_ASPECT + 1: p.append("taller than a page %dx%d" % im.size)
-    lv = sorted(v for v, c in enumerate(im.convert("L").histogram()) if c)
+    rgba = im.convert("RGBA")
+    lv = sorted({px[0] for px in rgba.getdata() if px[3] >= 128})
     if not set(lv) <= set(TONES): p.append("gray levels %s" % lv)
     return p
 
 def downscale(path, width=758, out=None):
     """Simulate an older 758 px Kindle: resize, re-snap tones, save next to original (*_758.png)."""
-    im = Image.open(path).convert("L"); im = im.resize((width, round(im.height * width / im.width)), Image.LANCZOS)
-    out = out or re.sub(r"\.png$", "_%d.png" % width, path); _quantize(im).save(out, optimize=True); return out
+    im = Image.open(path).convert("RGBA")
+    im = im.resize((width, round(im.height * width / im.width)), Image.LANCZOS)
+    gray = im.convert("L")
+    out = out or re.sub(r"\.png$", "_%d.png" % width, path)
+    _rgba_from_gray(gray).save(out, optimize=True); return out
 
 def _result(kind, path, title, sub, source, data, fmt):
     return dict(kind=kind, path=path, title=title, sub=sub, source=source, data=data, fmt=fmt or _fmt)

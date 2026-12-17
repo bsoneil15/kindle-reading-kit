@@ -1,0 +1,46 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils default-jre
+      - name: Install epubcheck
+        run: |
+          curl -sL -o /tmp/epubcheck.zip https://github.com/w3c/epubcheck/releases/download/v5.1.0/epubcheck-5.1.0.zip
+          unzip -q /tmp/epubcheck.zip -d /opt/epubcheck
+          sudo ln -sf "$(find /opt/epubcheck -name epubcheck.jar | head -1)" /usr/local/bin/epubcheck.jar
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-optional.txt
+      - name: Run test suites
+        run: |
+          python scripts/test_kit.py
+          python tests/test_styles.py
+          python tests/test_portability.py
+          python tests/test_tables.py
+          python tests/test_nav.py
+          python tests/test_pr1_fixes.py
+      - name: Build sample and table ladder
+        run: |
+          python examples/build_sample.py --out output/sample
+          python examples/table_ladder.py --out output/table-ladder
+      - name: check_epub and epubcheck
+        run: |
+          python scripts/check_epub.py output/sample/E-ink-Chart-Default-Sample.epub output/table-ladder/Table-Ladder-After.epub
+          java -jar /usr/local/bin/epubcheck.jar output/sample/E-ink-Chart-Default-Sample.epub
+      - name: Preview 1x and 2x
+        run: |
+          python scripts/preview_kindle.py output/sample/E-ink-Chart-Default-Sample.epub output/preview-1x --force
+          python scripts/preview_kindle.py output/sample/E-ink-Chart-Default-Sample.epub output/preview-2x --force --font-scale 2
