@@ -4,6 +4,8 @@ Usage:
   python3 preview_kindle.py book.epub outdir
   python3 preview_kindle.py book.epub outdir --force
   python3 preview_kindle.py book.epub outdir --font-scale 2
+  python3 preview_kindle.py book.epub outdir --dark
+  python3 preview_kindle.py book.epub outdir --thumb
 
 --font-scale multiplies the 9.5 pt base text size to imitate the reader's font
 setting. Native text reflows; chart images keep their size, as on a Kindle.
@@ -23,7 +25,6 @@ import argparse
 import glob
 import os
 import posixpath
-import re
 import shutil
 import subprocess
 import sys
@@ -43,14 +44,20 @@ html { font-family: 'Bitstream Charter', 'DejaVu Serif', serif; font-size: BASEp
 img { max-height: 4.8in; }
 """
 
+DARK_CSS = """
+html, body { background: #000 !important; color: #e8e8e8 !important; }
+p, li, h1, h2, h3, a { color: #e8e8e8 !important; }
+.kt-t, .rec-h, .k { color: #fff !important; }
+"""
+
 _BROAD = (
     "/tmp", "/var", "/var/tmp", "/home", "/usr", "/etc", "/opt", "/bin", "/sbin",
     "/lib", "/lib64", "/boot", "/proc", "/sys", "/dev", "/root", "/workspace",
     "/private", "/private/tmp", "/Users",
 )
-# Present only in folders this script created (or an empty folder it adopted).
 PREVIEW_MARKER = ".kindle-preview"
 BASE_PT = 9.5
+THUMB_W = 758
 
 
 def _contains(parent, child):
@@ -109,6 +116,11 @@ def dependency_problem():
                 "Install requirements.txt and requirements-optional.txt. "
                 "Nothing was rendered or checked."
                 % ", ".join(missing))
+    try:
+        __import__("lxml")
+    except Exception as exc:
+        return ("preview skipped: lxml is required for spine parsing (%s). "
+                "Install requirements-optional.txt." % exc)
     if shutil.which("pdftoppm") is None:
         return ("preview skipped: pdftoppm (Poppler) is not on PATH. "
                 "Install poppler-utils. Nothing was rendered or checked.")
@@ -116,20 +128,29 @@ def dependency_problem():
 
 
 def _spine(zf, opf_path):
-    opf = zf.read(opf_path).decode("utf-8")
-    ids = dict(re.findall(r'<item id="([^"]+)" href="([^"]+)"', opf))
-    opf_dir = posixpath.dirname(opf_path)
-    items = []
-    for idref in re.findall(r'<itemref idref="([^"]+)"', opf):
-        if idref not in ids:
+    from lxml import etree
+    opf_root = etree.fromstring(zf.read(opf_path))
+    items = {}
+    for el in opf_root.iter():
+        tag = el.tag.split("}")[-1] if isinstance(el.tag, str) else ""
+        if tag == "item" and el.get("id") and el.get("href"):
+            items[el.get("id")] = el.get("href")
+    spine = []
+    for el in opf_root.iter():
+        tag = el.tag.split("}")[-1] if isinstance(el.tag, str) else ""
+        if tag != "itemref":
+            continue
+        idref = el.get("idref")
+        if idref not in items:
             raise ValueError("spine idref %s is not in the manifest" % idref)
-        target = join_zip(opf_dir, ids[idref])
+        opf_dir = posixpath.dirname(opf_path)
+        target = join_zip(opf_dir, items[idref])
         if target is None:
-            raise ValueError("spine href escapes the EPUB: %s" % ids[idref])
-        items.append(target)
-    if not items:
+            raise ValueError("spine href escapes the EPUB: %s" % items[idref])
+        spine.append(target)
+    if not spine:
         raise ValueError("spine is empty")
-    return items
+    return spine
 
 
 def _safe_extract(zf, dest):
@@ -150,7 +171,6 @@ def _marker_path(outdir):
 
 
 def _script_created_preview(outdir):
-    """True when outdir contains the regular marker file this script writes."""
     marker = _marker_path(outdir)
     return marker.is_file() and not marker.is_symlink()
 
@@ -160,10 +180,6 @@ def _mark_preview_dir(outdir):
 
 
 def _prepare_outdir(outdir, force):
-    """Create outdir, or replace it only when this script created it and force is set.
-
-    A non-empty folder without the marker is refused. Nothing in that folder is deleted.
-    """
     outdir = Path(outdir)
     if outdir.exists() and not outdir.is_dir():
         raise ValueError("refusing preview path because it is a file: %s. Nothing was deleted." % outdir)
@@ -186,19 +202,30 @@ def _prepare_outdir(outdir, force):
     _mark_preview_dir(outdir)
 
 
-def _section_css(start_page, font_scale=1.0):
+def _section_css(start_page, font_scale=1.0, dark=False):
     from weasyprint import CSS
     page_css = PAGE_CSS.replace("BASEpt", "%.2fpt" % (BASE_PT * font_scale))
-    if font_scale >= 1.5:  # Kindle falls back to left-aligned text at large sizes
+    if font_scale >= 1.5:
         page_css += "\nhtml, p, li { text-align: left !important; }\n"
+    if dark:
+        page_css += DARK_CSS
     return CSS(string=page_css + "\n@page:first { counter-reset: page %d; }\n" % start_page)
 
 
-def render_preview(epub, outdir, force=False, font_scale=1.0):
-    """Render epub into outdir. Raises ValueError on refusal. Returns page count.
+def _cleanup_intermediate(outdir, keep_temp):
+    outdir = Path(outdir)
+    if keep_temp:
+        return
+    extract_root = outdir / "x"
+    if extract_root.is_dir():
+        shutil.rmtree(extract_root, ignore_errors=True)
+    for pdf in outdir.glob("*.pdf"):
+        if pdf.name != "all.pdf":
+            pdf.unlink(missing_ok=True)
 
-    font_scale multiplies the base text size (1.0 = 9.5 pt) to imitate a larger
-    reader font setting. Images keep their size."""
+
+def render_preview(epub, outdir, force=False, font_scale=1.0, dark=False, thumb=False, keep_temp=False):
+    """Render epub into outdir. Raises ValueError on refusal. Returns page count."""
     if not 0.5 <= font_scale <= 4:
         raise ValueError("font scale %.2f is outside 0.5 to 4. Nothing was deleted." % font_scale)
     epub = Path(epub)
@@ -229,12 +256,14 @@ def render_preview(epub, outdir, force=False, font_scale=1.0):
     from pypdf import PdfWriter
     writer = PdfWriter()
     start = 1
+    section_pdfs = []
     for item in spine:
         source = extract_root / item
         pdf_path = out_resolved / (source.stem + ".pdf")
         document = HTML(filename=str(source), base_url=str(source.parent) + os.sep).render(
-            stylesheets=[_section_css(start, font_scale)])
+            stylesheets=[_section_css(start, font_scale, dark=dark)])
         document.write_pdf(str(pdf_path))
+        section_pdfs.append(pdf_path)
         start += len(document.pages)
         writer.append(str(pdf_path))
     merged = out_resolved / "all.pdf"
@@ -242,13 +271,19 @@ def render_preview(epub, outdir, force=False, font_scale=1.0):
     subprocess.run(["pdftoppm", "-r", "110", "-png", str(merged), str(out_resolved / "p")], check=True)
     frames = sorted(glob.glob(str(out_resolved / "p-*.png")))
     from PIL import Image
+    if thumb:
+        for frame in frames:
+            im = Image.open(frame)
+            im = im.resize((THUMB_W, round(im.height * THUMB_W / im.width)), Image.LANCZOS)
+            im.save(frame)
     for offset in range(0, len(frames), 12):
         images = [Image.open(frame) for frame in frames[offset:offset + 12]]
         width, height = images[0].size
-        sheet = Image.new("RGB", (width * 6, height * 2), "white")
+        sheet = Image.new("RGB", (width * 6, height * 2), "black" if dark else "white")
         for index, image in enumerate(images):
             sheet.paste(image, ((index % 6) * width, (index // 6) * height))
         sheet.save(str(out_resolved / ("sheet_%02d.png" % (offset // 12))))
+    _cleanup_intermediate(out_resolved, keep_temp)
     return len(frames)
 
 
@@ -258,21 +293,43 @@ def main(argv=None):
     parser.add_argument("outdir", type=Path)
     parser.add_argument("--force", action="store_true",
                         help="replace a non-empty outdir this script created "
-                             "(it has a .kindle-preview marker); "
-                             "does not override a dangerous path or an unrelated folder")
+                             "(it has a .kindle-preview marker)")
     parser.add_argument("--font-scale", type=float, default=1.0,
-                        help="multiply the 9.5 pt base text size, for example 2 to check a large reader font")
+                        help="multiply the 9.5 pt base text size")
+    parser.add_argument("--dark", action="store_true",
+                        help="invert colors to approximate Kindle Dark Mode")
+    parser.add_argument("--thumb", action="store_true",
+                        help="resize page PNGs to %d px wide" % THUMB_W)
+    parser.add_argument("--keep-temp", action="store_true",
+                        help="keep extracted EPUB files and per-section PDFs")
     args = parser.parse_args(argv)
     reason = dangerous_output_reason(args.outdir)
     if reason:
         print(reason, file=sys.stderr)
         return 2
+    outdir = Path(args.outdir)
+    if outdir.exists() and outdir.is_dir():
+        entries = list(outdir.iterdir())
+        if entries:
+            if not _script_created_preview(outdir):
+                print("refusing to replace non-empty directory %s. "
+                      "It has no .kindle-preview marker, so this script did not create it. "
+                      "--force only replaces a preview folder this script created. "
+                      "Nothing was deleted." % outdir, file=sys.stderr)
+                return 2
+            if not args.force:
+                print("refusing to replace non-empty directory %s. "
+                      "Pass --force to replace a preview folder this script created. "
+                      "Nothing was deleted." % outdir, file=sys.stderr)
+                return 2
     skipped = dependency_problem()
     if skipped:
         print(skipped, file=sys.stderr)
         return 2
     try:
-        pages = render_preview(args.epub, args.outdir, force=args.force, font_scale=args.font_scale)
+        pages = render_preview(
+            args.epub, args.outdir, force=args.force, font_scale=args.font_scale,
+            dark=args.dark, thumb=args.thumb, keep_temp=args.keep_temp)
     except (ValueError, subprocess.CalledProcessError, OSError) as exc:
         message = str(exc)
         if "preview skipped" not in message and "Nothing was deleted" not in message:

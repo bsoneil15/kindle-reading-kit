@@ -80,18 +80,59 @@ def _word_em(s, bold=False):
     return max([text_em(w, bold) for w in words] or [0.0])
 
 
-def _fmt(v):
-    if isinstance(v, float): return "{:,.1f}".format(v).rstrip("0").rstrip(".")
-    if isinstance(v, int) and not isinstance(v, bool): return "{:,}".format(v)
+def _float_decimals(v):
+    if not isinstance(v, float):
+        return 0
+    s = format(v, "f")
+    return len(s.partition(".")[2].rstrip("0")) if "." in s else 0
+
+
+def _fmt(v, places=None):
+    if places is not None and isinstance(v, (int, float)) and not isinstance(v, bool):
+        if places == 0:
+            return "{:,}".format(int(round(v))) if isinstance(v, float) else "{:,}".format(v)
+        return ("{:,.%df}" % places).format(float(v))
+    if isinstance(v, float):
+        return "{:,.1f}".format(v).rstrip("0").rstrip(".")
+    if isinstance(v, int) and not isinstance(v, bool):
+        return "{:,}".format(v)
     return str(v)
 
 
+def _column_places(rows, col):
+    m = 0
+    for r in rows:
+        v = r[col]
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            m = max(m, _float_decimals(v) if isinstance(v, float) else 0)
+    return m
+
+
+def _parse_sort_value(v):
+    """Return (kind, value) where kind 0 is numeric and kind 1 is text."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return 0, float(v)
+    s = str(v).strip()
+    if not s:
+        return 1, s
+    neg = s.startswith("-") or (s.startswith("(") and s.endswith(")"))
+    t = s.strip("()").replace(",", "").replace("$", "").replace("%", "").replace("+", "").strip()
+    if not t:
+        return 1, s
+    try:
+        return 0, float(t if not neg else -float(t))
+    except ValueError:
+        return 1, s
+
+
 def _sort(rows, sort_by, descending):
-    if sort_by is None: return list(rows)
-    def key(r):
-        v = r[sort_by]
-        return (0, v) if isinstance(v, (int, float)) else (1, str(v))
-    return sorted(rows, key=key, reverse=descending)
+    if sort_by is None:
+        return list(rows)
+    kinds = {_parse_sort_value(r[sort_by])[0] for r in rows}
+    if len(kinds) > 1:
+        raise ValueError(
+            "sort column %r mixes numbers and text; use one type or sort in record cards" % sort_by)
+    return sorted(rows, key=lambda r: _parse_sort_value(r[sort_by]), reverse=descending)
 
 
 def _focal(rows, label_col, focal):
@@ -204,7 +245,14 @@ def text_table_html(columns, rows, title=None, focal=None, sort_by=None, descend
         raise ValueError("text tables take at most %d columns (label + 2); use record_cards_html()" % MAX_TABLE_COLS)
     if len(columns) < 2: raise ValueError("a table needs a label column and at least one value column")
     numeric = list(numeric if numeric is not None else _guess_numeric(columns, rows))
-    shown = [{c: (fmt[c](r[c]) if c in fmt else _fmt(r[c])) for c in columns} for r in rows]
+    col_places = {c: _column_places(rows, c) for c in columns[1:]} if not fmt else {}
+    def cell(c, raw):
+        if c in fmt:
+            return fmt[c](raw)
+        if c in col_places and isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            return _fmt(raw, col_places[c])
+        return _fmt(raw)
+    shown = [{c: cell(c, r[c]) for c in columns} for r in rows]
     for c in columns:
         if len(c) > MAX_HEADER_CHARS: raise ValueError("header %r is over %d characters; abbreviate and explain it in notes" % (c, MAX_HEADER_CHARS))
     for r in shown:
@@ -217,7 +265,7 @@ def text_table_html(columns, rows, title=None, focal=None, sort_by=None, descend
     hi = _focal(rows, columns[0], focal)
     order = _sort(list(range(len(rows))), None, False)
     if sort_by is not None:
-        order = sorted(order, key=lambda i: (0, rows[i][sort_by]) if isinstance(rows[i][sort_by], (int, float)) else (1, str(rows[i][sort_by])), reverse=descending)
+        order = sorted(order, key=lambda i: _parse_sort_value(rows[i][sort_by]), reverse=descending)
     def cls(c): return "kt-n" if c in numeric else "kt-l"
     head = "<thead><tr>%s</tr></thead>" % "".join('<th class="%s" scope="col">%s</th>' % (cls(c), html.escape(c)) for c in columns)
     parts = [order[i:i + max_rows] for i in range(0, len(order), max_rows)]

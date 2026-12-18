@@ -322,7 +322,8 @@ def test_style_argument_and_threads(tmp):
     assert_true(kit.check_png(chart["path"]) == [], kit.check_png(chart["path"]))
     assert_true(kit.LW_HI == original_width and kit.finish is original_finish, "style= did not restore globals")
     image = Image.open(chart["path"])
-    assert_true(image.getpixel((image.width // 2, round(image.height * 0.005))) == 0, "top rule missing")
+    top = image.convert("RGBA").crop((0, 0, image.width, max(2, image.height // 80)))
+    assert_true(any(px[0] == 0 and px[3] >= 128 for px in top.getdata()), "top rule missing")
     try:
         kit.hbar([("A", 1)], "Title.", "sub", "nope.png", source="Source: x", style="not-a-style")
         raise AssertionError("unknown style accepted")

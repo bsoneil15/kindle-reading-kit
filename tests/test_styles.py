@@ -45,10 +45,13 @@ def main():
                 assert 'Fictional' in chart['source']
                 assert 'North' in kit.text_fallback(chart)
                 im=Image.open(chart['path'])
-                assert im.getextrema()==(0,255)
+                rgba = im.convert("RGBA")
+                levels = {px[0] for px in rgba.getdata() if px[3] >= 128}
+                assert levels <= {0, 85, 153, 221, 255} and 0 in levels
+                assert any(px[3] == 0 for px in rgba.getdata())
                 if STYLES[key]['rule']:
-                    y=round(im.height*.005)
-                    assert im.getpixel((im.width//2,y))==0,'Editorial top rule missing'
+                    top = im.convert("RGBA").crop((0, 0, im.width, max(2, im.height // 80)))
+                    assert any(px[0] == 0 and px[3] >= 128 for px in top.getdata()), 'Editorial top rule missing'
             assert charts[0]['data']['series']==DATA['series']
             assert [r[1] for r in charts[1]['data']]==[96,64,40]
             assert charts[5]['data']['rows']==[('North',52,96,None),('Central',48,64,None),('South',35,41,None)]
