@@ -32,6 +32,7 @@ jobs:
           python tests/test_tables.py
           python tests/test_nav.py
           python tests/test_pr1_fixes.py
+          python tests/test_pr2_fixes.py
       - name: Build sample and table ladder
         run: |
           python examples/build_sample.py --out output/sample

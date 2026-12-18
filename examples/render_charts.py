@@ -12,6 +12,7 @@ SOURCE = 'Source: Fictional example data, 2025.'
 def build(out, option='editorial-soft'):
     out = Path(out); out.mkdir(parents=True, exist_ok=True)
     kit.OUT = str(out)
+    kit.CHART_PORTRAIT_FILL = True
     series, months = DATA['series'], DATA['months']
     common = dict(source=SOURCE, highlight='North')
     charts = []
@@ -37,6 +38,7 @@ def build(out, option='editorial-soft'):
     for c in charts:
         issues=kit.check_png(c['path'])
         if issues: raise ValueError(issues)
+    kit.CHART_PORTRAIT_FILL = False
     (out/'charts.json').write_text(json.dumps([{**c,'fmt':None} for c in charts],indent=2))
     return charts
 

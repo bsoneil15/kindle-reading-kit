@@ -39,7 +39,10 @@ TABLE_CSS = """
 table.kt { width: 100%; border-collapse: collapse; margin: 0 0 0.4em 0; border-top: 2px solid #000; border-bottom: 2px solid #000; }
 table.kt td, table.kt th { hyphens: none; }
 table.kt th, table.kt td { padding: 0.2em 0.4em; vertical-align: top; text-align: left; line-height: 1.3; }
+table.kt thead { display: table-header-group; }
 table.kt th { font-weight: bold; border-bottom: 2px solid #000; }
+table.kt tbody tr { border-bottom: 1px solid #777; }
+table.kt tbody tr:last-child { border-bottom: none; }
 table.kt th.kt-n, table.kt td.kt-n { text-align: right; white-space: nowrap; }
 table.kt { page-break-inside: avoid; }
 table.kt tr { page-break-inside: avoid; }
