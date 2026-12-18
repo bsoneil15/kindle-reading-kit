@@ -35,9 +35,12 @@ h3 { font-size: 1.05em; line-height: 1.25; margin: 1.3em 0 0.25em 0; page-break-
 .short ul { margin: 0 0 0.3em 1.1em; }
 .inthis { font-size: 0.9em; margin: 0 0 1.2em 0; }
 .inthis p { margin: 0 0 0.25em 0; }
-.rec { margin: 0 0 0.9em 0; padding: 0 0 0 0.55em; border-left: 3px solid #555; page-break-inside: avoid; }
-.rec-h { font-weight: bold; margin-bottom: 0.15em; }
-.rec p { margin-bottom: 0.2em; }
+.rec { margin: 0 0 1.15em 0; padding: 0.05em 0 0.35em 0.65em; border-left: 3px solid #555; page-break-inside: avoid; break-inside: avoid; }
+.rec-h { font-weight: bold; margin-bottom: 0.25em; }
+.rec p { margin-bottom: 0.35em; line-height: 1.42; }
+.chart-bundle { page-break-inside: avoid; break-inside: avoid; margin: 0 0 0.9em 0; }
+.chart-bundle .fig { margin: 0.5em 0 0.25em 0; page-break-inside: avoid; break-inside: avoid; }
+.takeaway { font-size: 1em; font-weight: bold; line-height: 1.35; margin: 0.35em 0 0.5em 0; page-break-before: avoid; break-before: avoid; }
 .k { font-weight: bold; }
 .box { border: 1px solid #000; padding: 0.5em 0.7em 0.2em 0.7em; margin: 0.9em 0 1em 0; }
 .box h3 { margin-top: 0.1em; }
@@ -46,8 +49,9 @@ h3 { font-size: 1.05em; line-height: 1.25; margin: 1.3em 0 0.25em 0; page-break-
 .say { font-size: 1.15em; line-height: 1.45; }
 .role { font-size: 0.9em; font-weight: bold; margin: 0 0 0.35em 0; }
 .note, .cap { font-size: 0.85em; }
-.fig { margin: 0.8em 0 0.4em 0; text-align: center; }
+.fig { margin: 0.8em 0 0.4em 0; text-align: center; page-break-inside: avoid; break-inside: avoid; }
 .fig img { width: 100%; max-width: 100%; }
+.cap { page-break-before: avoid; break-before: avoid; }
 ul, ol { margin: 0.2em 0 0.8em 1.2em; padding: 0; }
 li { margin: 0 0 0.4em 0; line-height: 1.38; }
 sup { font-size: 0.7em; line-height: 0; }

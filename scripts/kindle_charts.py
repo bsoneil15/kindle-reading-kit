@@ -42,6 +42,8 @@ DPI = 300
 WIDTH_PX = 1236
 W = WIDTH_PX / DPI                    # 4.12 in
 MIN_ASPECT, MAX_ASPECT = 1.0, 1.30
+PORTRAIT_FILL_ASPECT = 1.24  # sample charts use more of the 1.30 page cap
+CHART_PORTRAIT_FILL = False
 TONES = (0, 85, 153, 221, 255)        # black, dark, mid, light, white
 BLACK, DARK, MID, LIGHT = "#000000", "#555555", "#999999", "#DDDDDD"
 TITLE_PT, SUB_PT, LABEL_PT, MIN_PT, BIG_PT = 13, 10.5, 11, 9.5, 64
@@ -105,6 +107,8 @@ class _Frame:
         bot = (0.12 + len(self.fl) * lh(MIN_PT) + 0.05) if self.fl else 0.08
         bot += below
         body_h = max(body_h, min_body, W * MIN_ASPECT - top - bot)
+        if CHART_PORTRAIT_FILL:
+            body_h = max(body_h, min(W * PORTRAIT_FILL_ASPECT - top - bot, W * MAX_ASPECT - top - bot))
         H = top + body_h + bot
         if H > W * MAX_ASPECT + 1e-6:
             warnings.warn("chart is %.2f:1 tall; Kindle will shrink it to fit a page - split it or trim rows" % (H / W))
@@ -454,6 +458,14 @@ def callout_card(number, context, name, source=None, title=None, sub=None, style
     return _result("callout", path, title or "", sub, source, dict(number=str(number), context=context), None)
 
 # ---------------------------------------------------------------- text fallback + figure html
+def chart_alt(chart):
+    """One concise sentence for img alt. Put values in visible text_fallback(), not here."""
+    title = (chart.get("title") or "Chart").strip()
+    if not title.endswith("."):
+        title += "."
+    return title
+
+
 def text_fallback(chart, html_out=False, max_items=8):
     """Short plain-text (or Kindle-safe HTML: <p>/<ul>, no tables) summary of a chart result dict.
     Use under dense charts, or instead of a chart that would break MAX_BARS/MAX_LINES."""
@@ -482,13 +494,22 @@ def text_fallback(chart, html_out=False, max_items=8):
     li = "".join("<li>%s</li>" % ("<b>%s</b>" % e(t) if h else e(t)) for t, h in items)
     return '<div class="box"><p><b>%s</b></p><ul>%s</ul>%s</div>' % (e(head), li, '<p class="small">%s</p>' % e(src) if src else "")
 
-def figure_html(chart, src=None, alt=None, fallback=False):
-    """<div class="fig"> snippet. src defaults to img/<file name>. kindle_epub.generic() DROPS any div.fig whose
-    img src is not a FIGMAP key, so either put this in chapter html AND set FIGMAP[src] = figure_html(chart),
-    or append it to the soup after generic(). The fallback box is not a div.fig, so it survives either way."""
-    src = src or "img/" + os.path.basename(chart["path"]); alt = alt or chart["title"]
-    out = '<div class="fig"><img src="%s" alt="%s"/></div>' % (html.escape(src), html.escape(alt))
-    return out + (text_fallback(chart, html_out=True) if fallback else "")
+def figure_html(chart, src=None, alt=None, fallback=False, takeaway=None):
+    """Reflowable chart block: image, one-line takeaway, optional values box. src defaults to img/<file name>.
+    kindle_epub.generic() DROPS any div.fig whose img src is not a FIGMAP key, so either put this in chapter
+    html AND set FIGMAP[src] = figure_html(chart), or append it to the soup after generic()."""
+    src = src or "img/" + os.path.basename(chart["path"])
+    alt = alt or chart_alt(chart)
+    takeaway = chart.get("title") if takeaway is None else takeaway
+    parts = ['<div class="chart-bundle">', '<div class="fig"><img src="%s" alt="%s"/></div>' % (
+        html.escape(src), html.escape(alt))]
+    if takeaway:
+        t = html.escape(str(takeaway).strip().rstrip("."))
+        parts.append('<p class="takeaway">%s</p>' % t)
+    if fallback:
+        parts.append(text_fallback(chart, html_out=True))
+    parts.append("</div>")
+    return "".join(parts)
 
 if __name__ == "__main__":  # smoke test (original behaviour)
     r = stacked_label_bars([("2024", "412 deals", 12.0, False), ("2025", "", 26.4, False), ("2026", "first half", 47.4, True)],
