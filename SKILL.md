@@ -5,14 +5,15 @@ description: >
   phrases include "make this chart readable on Kindle", "e-ink friendly chart",
   "grayscale chart for e-reader", and "make this table readable on Kindle".
   Use for chart form, the focal series, gray values, tables and dense data
-  next to charts, and short chart samples. For a full book or report
-  conversion, use kindle-edition. Also known as eink-chart-design.
+  next to charts, EPUB samples, covers, previews, and optional Send to Kindle.
+  Also known as eink-chart-design.
 ---
 
 # kindle-reading-kit
 
-Grayscale charts that stay legible on e-ink. The default style is **Editorial Soft**.
-This file is the portable recipe. Repository commands are in `RUNBOOK.md`.
+Grayscale charts, reflowable tables, and short EPUBs that stay legible on e-ink.
+The default style is **Editorial Soft**. This file is the portable playbook you
+bring into any agent environment. Repository commands are in `RUNBOOK.md`.
 
 ## Capability tiers
 
@@ -145,8 +146,58 @@ book's contents (the toc nav, or the NCX), and it shows two levels at most.
 - The cover, the contents page, and the opening page are set as landmarks. Amazon may still choose where "Go to Beginning" lands.
 - Each chapter and section is its own file, so each starts on a new page.
 
+## Send to Kindle limits
+
+Personal documents sent by email are subject to Amazon size and format rules.
+Treat the numbers below as practical guardrails; confirm the current Amazon help
+page before you promise delivery.
+
+| Topic | Guardrail |
+| --- | --- |
+| File size | Stay well under the personal-document email limit (commonly cited near 50 MB). Prefer smaller EPUBs with compressed JPEG covers and modest image counts. |
+| Format | EPUB is the usual choice from this kit. PDF is supported but reflow behavior differs. |
+| EPUB shape | Valid EPUB3, UTF-8 XHTML, unique ids, manifest paths that match bytes on disk, and `mimetype` first in the zip. |
+| Cover | JPEG cover in the package; device may crop or letterbox. Do not rely on text outside the safe center band. |
+| Email | Sender must be on the user's Approved Personal Document E-mail List. Wrong sender bounces or silently fails. |
+| Conversion | Amazon may reprocess fonts, margins, and tables. A passing local check or preview is not a guarantee on hardware. |
+
+Stop before sending. Send only when the user asks.
+
+## Dark mode on e-ink
+
+Many Kindles offer dark mode (light text on a dark page). Hardcoded pure white
+fills (`#fff`, `fill="white"`) and pure black regions in raster charts can invert
+awkwardly or crush contrast when the device theme flips.
+
+- Chart PNGs stay mode `L` with the five palette grays (0, 85, 153, 221, 255).
+  Do not encode categories with color on Colorsoft; grayscale rules still apply to
+  the focal mark.
+- EPUB CSS uses black rules and gray borders, not zebra stripes or pale cell fills.
+  Avoid `background: white` on large blocks; let the reader skin supply the page color.
+- Hairlines must stay at least 1.5 pt in raster work. On dark mode, faint 221 guides
+  may disappear: keep the black focal series and bold labels dominant.
+- Preview in `RUNBOOK.md` is grayscale simulation only; it does not render Amazon
+  dark mode. Spot-check on a device when the user cares about theme switching.
+
+## XHTML, escaping, and EPUB ids
+
+User-facing strings and data values belong in escaped text nodes, not raw HTML paste.
+
+- Wrap titles, labels, table cells, and source lines with `html.escape` in Python
+  builders, or equivalent in your language. Attribute values need `quote=True`.
+- `kindle_epub.page()` escapes document titles and `lang`. Chart `figure_html` and
+  table builders escape user content; follow that pattern in custom sections.
+- Section anchors use `slug()` and `add_h2_ids()` so every `h2` has a unique `id`
+  within the document. Do not duplicate `id` values across a spine file.
+- Each `Notes` chapter id must be unique (`notes_reset()` before a new book build).
+- `to_xhtml()` emits well-formed void tags. Parse with lxml or BeautifulSoup before
+  zip packaging; malformed XML fails `check_epub.py` and epubcheck.
+- Internal links must resolve to manifest hrefs. Percent-encode spaces in paths.
+
 ## Handoff
 
-Tier A and tier B follow `RUNBOOK.md`, then list checks that ran and checks that
-were skipped. A preview is a simulation, not a device test, and it does not certify
-store conversion. Tier C stops after the spec and the code.
+Tier A and tier B follow `RUNBOOK.md`, run `scripts/doctor.py` when helpful, and
+use `scripts/verify.py` before handoff when the full environment is available.
+List checks that ran and checks that were skipped. A preview is a simulation, not a
+device test, and it does not certify store conversion. Tier C stops after the spec
+and the code.

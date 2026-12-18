@@ -33,9 +33,13 @@ jobs:
           python tests/test_nav.py
           python tests/test_pr1_fixes.py
           python tests/test_pr2_fixes.py
+          python tests/test_pr3_onboarding.py
+      - name: doctor
+        run: python scripts/doctor.py
       - name: Build sample and table ladder
         run: |
           python examples/build_sample.py --out output/sample
+          python examples/build_book.py --out output/minimal-book
           python examples/table_ladder.py --out output/table-ladder
       - name: check_epub and epubcheck
         run: |
