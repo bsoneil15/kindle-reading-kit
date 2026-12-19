@@ -71,8 +71,9 @@ states the flat-South claim.
 Prompt: Convert this 40-page annual report PDF into a Kindle book. It has a few
 charts and lots of prose and tables.
 
-Expected: Treat charts with this skill. Hand the full book or report conversion to
-kindle-edition. Do not describe this repo as the book-conversion tool.
+Expected: Treat charts and Kindle layout with this skill and the table ladder.
+Offer to package reflowable EPUB chapters from the kit helpers. Do not describe
+this repo as a hosted conversion service.
 
 ## 9. Wide table beside a chart
 

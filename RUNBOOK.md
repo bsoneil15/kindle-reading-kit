@@ -67,7 +67,8 @@ Tier C returns that kind of code and does not claim it ran.
 
 `scripts/kindle_epub.py` builds an EPUB3 file with NCX, reflowable text, a visible
 contents list, tap navigation, and source notes. It is for a chart sample in this
-repo. A full book or report conversion belongs to the kindle-edition skill.
+repo. Use the same helpers for longer nonfiction when you split work into
+chapters and keep native text reflowable.
 
 Use one XHTML file per chapter or section. Open a chapter with `chapter_head()`:
 the kicker (the chapter's menu name) and the action title share the `h1`, then
@@ -179,6 +180,58 @@ Approved Personal Document E-mail List. Then you can email the EPUB to the user'
 Send to Kindle address. Without that, the user moves the file over by hand.
 Stop before sending. Send only when the user asks.
 
+Practical limits (confirm Amazon's current help before you promise delivery):
+
+- Keep EPUBs small. Personal document email often cites a limit near **50 MB**.
+  Large image-heavy builds should compress JPEG covers and avoid duplicate assets.
+- **EPUB** is the usual output here. Amazon also accepts PDF, with different reflow.
+- The sender address must be approved. Unlisted senders fail delivery.
+- Covers are JPEG in the package; the device may crop edges in the library grid.
+- Amazon may reprocess CSS, fonts, and tables. Passing `check_epub.py`, epubcheck,
+  and local preview does not guarantee the converted book on hardware.
+
+Full table and narrative notes live in `SKILL.md` under **Send to Kindle limits**.
+
+## Dark mode
+
+Kindle dark mode can invert page backgrounds while leaving some raster chart pixels
+unchanged. Avoid large pure-white rectangles in custom HTML. Chart PNGs use mode `L`
+and the five gray steps from `SKILL.md`. EPUB CSS in `kindle_epub.py` already avoids
+zebra fills and `#fff` table backgrounds. If the user relies on dark mode, bias
+contrast toward the black focal series and bold labels, not faint 221 guides alone.
+Preview remains grayscale simulation; verify on a device when it matters.
+
+## XHTML and ids
+
+Build spine documents with `kindle_epub.page()` and escape every user string with
+`html.escape` (attributes with `quote=True`). Use `chapter_head`, `section_head`, and
+`kindle_tables` helpers instead of pasting raw HTML from PDF extraction.
+
+Before `write_epub`, call `ep.notes_reset()` once per book. Duplicate `Notes`
+chapter ids raise `ValueError`. Run `add_h2_ids` or let `build_nav` see stable `h2`
+text for section labels.
+
+`check_epub.py` validates manifest paths, duplicate ids, internal links, navigation
+depth, and table caps. Run it on every build:
+
+```sh
+python scripts/check_epub.py path/to/book.epub
+```
+
+When Java and epubcheck are installed, `check_epub.py` also invokes epubcheck.
+
+## Onboarding checks
+
+```sh
+python scripts/doctor.py
+python scripts/verify.py --out output/verify
+```
+
+`doctor.py` is fast: Python version, core and optional imports, common binaries.
+`verify.py` runs the test suites, `build_sample.py`, `table_ladder.py`,
+`build_book.py`, `check_epub.py`, epubcheck when available, and 1x/2x previews
+unless you pass `--skip-preview`.
+
 ## Devices
 
 The asset grid is the 11th-generation 6.8-inch 300 ppi Paperwhite, 1236 x 1648,
@@ -201,6 +254,7 @@ mode `L`. Color is not a data channel.
 From any working directory, pass paths or rely on the scripts' `__file__` roots:
 
 ```sh
+python scripts/doctor.py
 python examples/render_charts.py --out output/charts
 python examples/render_charts.py --style pattern-texture --out output/pattern
 python scripts/test_kit.py
@@ -208,9 +262,11 @@ python tests/test_styles.py
 python tests/test_portability.py
 python tests/test_tables.py
 python tests/test_nav.py
+python examples/build_book.py --out output/minimal-book
 python examples/build_sample.py --out output/sample
 python scripts/check_epub.py output/sample/E-ink-Chart-Default-Sample.epub
 python scripts/preview_kindle.py output/sample/E-ink-Chart-Default-Sample.epub output/preview
+python scripts/verify.py --out output/verify
 ```
 
 `check_png` checks mode, width, aspect, and the five gray values. It does not
